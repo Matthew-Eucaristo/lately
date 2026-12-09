@@ -31,6 +31,16 @@
   matters: "Panics come from kernel or system extensions, drivers or failing hardware. One can be bad luck; repeats need attention."
   do: "Press R for the restart verdict and its evidence. Recently added extensions are the first suspect: systemextensionsctl list"
 
+- id: restart.bugcheck
+  title: "Unexpected restart: Windows BugCheck (BSOD)"
+  category: RESTART
+  level: high
+  tier: user
+  match: {kind: panic, fields: {evidence: [bugcheck]}}
+  what: "Windows recorded a BugCheck (Blue Screen of Death). {detail}"
+  matters: "BugChecks come from kernel drivers, hardware faults, or memory corruption."
+  do: "Press R for the restart verdict and check C:\\Windows\\Minidump for the faulting driver."
+
 - id: restart.panic_log
   title: "Kernel panic evidence in the log"
   category: RESTART
@@ -165,6 +175,28 @@
   matters: "These explain fans, heat and battery drain."
   do: "If {name} keeps appearing, update or quit it."
 
+- id: kernel.oom
+  title: "Out of memory: kernel killed {name}"
+  category: CRASH
+  level: high
+  tier: user
+  match: {kind: kernel, fields: {event: [oom]}}
+  what: "The kernel OOM killer terminated {name} (pid {pid}) to reclaim memory. {detail}"
+  matters: "OOM kills happen when physical memory and swap are exhausted, often due to a memory leak or runaway build."
+  do: "Check recent memory-heavy builds or services before this timestamp."
+
+- id: crash.service_failed
+  title: "Service failed: {name}"
+  category: CRASH
+  level: medium
+  max: high
+  tier: user
+  burst: {count: 3, within: 1h, level: high}
+  match: {kind: crash, fields: {report_kind: [service_failed]}}
+  what: "systemd reported {name} failed ({exception})."
+  matters: "Repeated service failures can break background daemons or cause CPU/log churn."
+  do: "Inspect logs with: journalctl -u {name} -n 50"
+
 - id: crash.unclassified
   title: "Unclassified diagnostic report: {file}"
   category: CRASH
@@ -229,6 +261,54 @@
   what: "A helper will now start every time you log in: {program}"
   matters: "Launch agents are the commonest way software, and malware, keeps running on a Mac."
   do: "Expected? press a to mark it known. Not expected? System Settings › General › Login Items, or launchctl bootout gui/$(id -u)/{label}"
+
+- id: persist.systemd_unit
+  title: "systemd unit {change}: {name}"
+  category: PERSIST
+  level: high
+  min: medium
+  tier: user
+  mitre: [T1543.002]
+  match: {kind: persist, fields: {persist: [systemd_unit]}}
+  what: "A systemd unit file was added or modified: {path}"
+  matters: "systemd units are the primary way services—and persistence mechanisms—run automatically on Linux."
+  do: "Expected? press a to mark it known. Not expected? Inspect {path} and run systemctl disable --now {name}"
+
+- id: persist.windows_service
+  title: "Windows service installed: {name}"
+  category: PERSIST
+  level: high
+  min: medium
+  tier: user
+  mitre: [T1543.003]
+  match: {kind: persist, fields: {persist: [windows_service]}}
+  what: "Windows Service Control Manager installed {name} ({path})."
+  matters: "New services run with elevated privileges at startup."
+  do: "Expected? press a to mark it known. Not expected? Inspect via services.msc or sc qc \"{name}\""
+
+- id: persist.run_key
+  title: "Windows startup Run key {change}: {name}"
+  category: PERSIST
+  level: high
+  min: medium
+  tier: user
+  mitre: [T1547.001]
+  match: {kind: persist, fields: {persist: [run_key]}}
+  what: "A Registry Run entry starts on login: {path}"
+  matters: "Registry Run keys are a common persistence mechanism for apps and malware."
+  do: "Expected? press a to mark it known. Not expected? Check Task Manager › Startup apps or reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+- id: persist.autostart
+  title: "Autostart item {change}: {name}"
+  category: PERSIST
+  level: high
+  min: medium
+  tier: user
+  mitre: [T1547.001]
+  match: {kind: persist, fields: {persist: [autostart]}}
+  what: "An application autostart file was added or modified: {path}"
+  matters: "Items in Startup/autostart folders launch automatically every time you sign in."
+  do: "Expected? press a to mark it known. Not expected? Inspect or remove {path}"
 
 - id: persist.login_item
   title: "Background item added: {name}"

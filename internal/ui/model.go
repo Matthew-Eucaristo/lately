@@ -19,8 +19,8 @@ import (
 	"github.com/Matthew-Eucaristo/lately/internal/ancestry"
 	"github.com/Matthew-Eucaristo/lately/internal/baseline"
 	"github.com/Matthew-Eucaristo/lately/internal/collect"
-	"github.com/Matthew-Eucaristo/lately/internal/darwin"
 	"github.com/Matthew-Eucaristo/lately/internal/event"
+	"github.com/Matthew-Eucaristo/lately/internal/platform"
 	"github.com/Matthew-Eucaristo/lately/internal/redact"
 	"github.com/Matthew-Eucaristo/lately/internal/relate"
 	"github.com/Matthew-Eucaristo/lately/internal/report"
@@ -42,7 +42,7 @@ type Config struct {
 	Home       string
 	// Restart gathers the evidence for the restart view.
 	Restart func(context.Context) (restart.Evidence, error)
-	Capture *darwin.ESLogger // set only for `sudo lately capture`
+	Capture source.Streamer // set only for `sudo lately capture`
 	// Tree is a prebuilt process tree (a replayed capture). Optional.
 	Tree *ancestry.Tree
 	// NoNet, when set, says why live connections are not shown (replay).
@@ -750,7 +750,7 @@ func (m *Model) sinceBoot() tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		boots, err := darwin.BootTimes(context.Background())
+		boots, err := platform.BootTimes(context.Background())
 		if err != nil || len(boots) == 0 {
 			return statusMsg{text: "cannot read the boot time"}
 		}
@@ -873,24 +873,26 @@ func (m *Model) restartLines(ctx context.Context) []string {
 
 func (m *Model) netLines(ctx context.Context) []string {
 	if m.cfg.NoNet != "" {
-		return []string{m.cfg.NoNet, "", darwin.NetLimit}
+		return []string{m.cfg.NoNet, "", platform.NetLimit()}
 	}
-	conns, traffic, err := darwin.LiveNet(ctx)
+	conns, traffic, err := platform.LiveNet(ctx)
 	if err != nil {
-		return []string{"lsof failed: " + err.Error()}
+		return []string{"live network probe failed: " + err.Error()}
 	}
-	out := []string{"Live connections of your processes, now. " + darwin.NetLimit, ""}
+	out := []string{"Live connections of your processes, now. " + platform.NetLimit(), ""}
 	for _, c := range conns {
-		if c.State == "ESTABLISHED" {
+		if c.State == "ESTABLISHED" || c.State == "ESTAB" {
 			out = append(out, fmt.Sprintf("%-18s %6d  %-4s %s", c.Command, c.PID, c.Proto, m.cfg.Redactor.String(c.Name)))
 		}
 	}
-	out = append(out, "", "Traffic since each process started (nettop), busiest first:")
-	for i, t := range traffic {
-		if i == 12 {
-			break
+	if len(traffic) > 0 {
+		out = append(out, "", "Traffic since each process started, busiest first:")
+		for i, t := range traffic {
+			if i == 12 {
+				break
+			}
+			out = append(out, fmt.Sprintf("%-28s %6d  in %9s  out %9s", t.Process, t.PID, human(t.BytesIn), human(t.BytesOut)))
 		}
-		out = append(out, fmt.Sprintf("%-28s %6d  in %9s  out %9s", t.Process, t.PID, human(t.BytesIn), human(t.BytesOut)))
 	}
 	return append(out, "", "r refresh")
 }
@@ -908,13 +910,12 @@ func (m *Model) openAncestry(f *rules.Finding) tea.Cmd {
 	}
 	red := m.cfg.Redactor
 	return m.open(ancestryView, func(ctx context.Context) []string {
-		t, err := darwin.LiveTree(ctx)
+		t, err := platform.LiveTree(ctx)
 		if err != nil {
-			return []string{"ps failed: " + err.Error()}
+			return []string{"process table read failed: " + err.Error()}
 		}
 		lines := report.AncestryLines(t, pid, red)
-		return append(lines, "", "Without capture this is today's process table: if the pid was reused, the chain belongs to another process.",
-			"Full history with command lines: sudo lately capture")
+		return append(lines, "", "Without capture this is today's process table: if the pid was reused, the chain belongs to another process.")
 	})
 }
 

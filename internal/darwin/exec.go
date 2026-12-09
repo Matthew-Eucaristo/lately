@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -21,13 +20,6 @@ import (
 // `log show` (a day takes half a minute) then yields to whatever you are
 // doing; on an idle Mac it runs just as fast.
 const childNice = 10
-
-// lowPriority lowers a started command's CPU priority. Best effort.
-func lowPriority(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, childNice)
-	}
-}
 
 // runCmd runs a command and returns stdout. A var so tests can swap it.
 var runCmd = func(ctx context.Context, name string, args ...string) ([]byte, error) {

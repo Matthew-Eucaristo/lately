@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
-	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,6 +24,7 @@ import (
 	"github.com/Matthew-Eucaristo/lately/internal/collect"
 	"github.com/Matthew-Eucaristo/lately/internal/darwin"
 	"github.com/Matthew-Eucaristo/lately/internal/event"
+	"github.com/Matthew-Eucaristo/lately/internal/platform"
 	"github.com/Matthew-Eucaristo/lately/internal/redact"
 	"github.com/Matthew-Eucaristo/lately/internal/replay"
 	"github.com/Matthew-Eucaristo/lately/internal/report"
@@ -36,18 +36,19 @@ import (
 
 var version = "" // set by -ldflags at release time
 
-const usage = `lately - what just happened on my Mac, and what mattered.
+const usage = `lately - what just happened on your machine, and what mattered (macOS, Linux, Windows).
 
 Usage:
   lately [flags]                     timeline of the last 15 minutes (TUI in a terminal)
-  lately why-restart [--json]        one verdict: why did my Mac restart?
-  sudo lately capture [--save FILE]  elevated: live process ancestry via eslogger, until you quit
+  lately status [--since 1h]         one-page health summary: uptime, restart verdict, recent findings, net
+  lately why-restart [--json]        one verdict: why did my machine restart?
+  sudo lately capture [--save FILE]  elevated (macOS): live process ancestry via eslogger, until you quit
   lately net [--json]                live connections and traffic (no history exists)
   lately rules                       list the rules, levels and MITRE IDs
   lately forget                      delete the baseline file
   lately version
 
-Reads only what macOS already keeps; never installs anything, never runs
+Reads only what the OS already keeps; never installs anything, never runs
 in the background, never changes the system. Exit codes: 0 nothing at or
 above the floor, 1 warnings, 2 critical, 3 needs privileges, 4 error.
 
@@ -86,6 +87,8 @@ func main() {
 func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "status":
+			return runStatus(args[1:])
 		case "why-restart":
 			return runRestart(args[1:])
 		case "capture":
@@ -172,9 +175,6 @@ func setup(ctx context.Context, c common) (*env, error) {
 	if c.replay != "" {
 		return setupReplay(c)
 	}
-	if runtime.GOOS != "darwin" {
-		return nil, &exitError{report.ExitError, errors.New("lately reads macOS evidence; Linux and Windows sources are not written yet")}
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -194,7 +194,7 @@ func setup(ctx context.Context, c common) (*env, error) {
 	}
 	e := &env{home: home, set: rules.Builtin()}
 	if !c.noRedact {
-		e.red = redact.New(darwin.Identity(ctx, home))
+		e.red = redact.New(platform.Identity(ctx, home))
 	}
 	if c.noBaseline {
 		e.base = baseline.Disable()
@@ -204,22 +204,22 @@ func setup(ctx context.Context, c common) (*env, error) {
 			return nil, err
 		}
 		if os.Geteuid() == 0 {
-			e.base = baseline.Disable() // never write a root-owned file into the user's folder
+			e.base = baseline.Disable()
 		} else {
 			e.base = baseline.Open(p)
 		}
 	}
 	e.sourcesFor = func(window time.Duration) []source.Source {
-		srcs := darwin.Sources(home, window)
-		if c.capture != "" {
+		srcs := platform.Sources(home, window)
+		if c.capture != "" && runtime.GOOS == "darwin" {
 			srcs = append(srcs, &darwin.ESLogger{File: c.capture})
 		}
 		return srcs
 	}
 	e.sources = e.sourcesFor(time.Since(since))
-	reach, _ := darwin.LogReach()
+	reach, _ := platform.LogReach()
 	e.meta = report.Meta{Version: buildVersion(), Since: since, Until: time.Now(), Window: window, Tier: "user",
-		Floor: floor, All: c.all, LogReach: reach, Baseline: e.base, AppleSilicon: runtime.GOARCH == "arm64",
+		Floor: floor, All: c.all, LogReach: reach, Baseline: e.base, AppleSilicon: runtime.GOOS == "darwin" && runtime.GOARCH == "arm64",
 		SourcesTotal: len(e.sources)}
 	return e, nil
 }
@@ -287,13 +287,8 @@ func (e *env) restartFunc() func(context.Context) (restart.Evidence, error) {
 			return *e.replay.Restart, nil
 		}
 	}
-	b := &darwin.Boots{Home: e.home, Reports: darwin.NewReports(e.home), Install: darwin.NewInstalls(e.home)}
 	return func(ctx context.Context) (restart.Evidence, error) {
-		boots, err := darwin.BootTimes(ctx)
-		if err != nil {
-			return restart.Evidence{}, err
-		}
-		return b.Evidence(ctx, boots, 0, true), nil
+		return platform.RestartEvidence(ctx, e.home)
 	}
 }
 
@@ -315,7 +310,7 @@ func (e *env) uiConfig() ui.Config {
 		}
 		return cfg
 	}
-	cfg.Followers = func() []source.Follower { return darwin.Followers(e.sourcesFor(0)) }
+	cfg.Followers = func() []source.Follower { return platform.Followers(e.sourcesFor(0)) }
 	return cfg
 }
 
@@ -324,14 +319,17 @@ func sudoHome() string {
 	if u == "" || strings.ContainsAny(u, "/.") {
 		return ""
 	}
-	return "/Users/" + u
+	if runtime.GOOS == "darwin" {
+		return "/Users/" + u
+	}
+	return "/home/" + u
 }
 
 // parseWindow understands 5m, 1h, 24h, 1d and "boot".
 func parseWindow(ctx context.Context, s string) (string, time.Time, error) {
 	now := time.Now()
 	if s == "boot" {
-		boots, err := darwin.BootTimes(ctx)
+		boots, err := platform.BootTimes(ctx)
 		if err != nil || len(boots) == 0 {
 			return "", now, errors.New("cannot read the boot time")
 		}
@@ -538,6 +536,76 @@ func captureText(ctx context.Context, es *darwin.ESLogger, e *env) error {
 	return nil
 }
 
+func runStatus(args []string) error {
+	fs := newFlags("lately status")
+	since := fs.String("since", "1h", "window to summarize: 15m, 1h, 24h, boot")
+	noBaseline := fs.Bool("no-baseline", false, "do not read or write the baseline file")
+	noRedact := fs.Bool("no-redact", false, "show real names")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	e, err := setup(ctx, common{since: *since, minLevel: "medium", noBaseline: *noBaseline, noRedact: *noRedact})
+	if err != nil {
+		return err
+	}
+	var bootStr string
+	if boots, err := platform.BootTimes(ctx); err == nil && len(boots) > 0 {
+		bootStr = fmt.Sprintf("up %s (booted %s)", time.Since(boots[0]).Round(time.Minute), boots[0].Format("Jan 2 15:04"))
+	} else {
+		bootStr = "uptime unavailable"
+	}
+	fmt.Printf("lately status · %s/%s · %s\n", runtime.GOOS, runtime.GOARCH, bootStr)
+	fmt.Println(strings.Repeat("─", 78))
+	if ev, err := e.restartFunc()(ctx); err == nil {
+		v := restart.Decide(ev)
+		fmt.Printf("Last restart : %s %s — %s\n", v.Level.Glyph(), v.Title, e.red.String(v.Explain))
+	}
+	res := collect.Collect(ctx, collect.Options{Since: e.meta.Since, Until: e.meta.Until, Sources: e.sources, Baseline: e.base})
+	findings := e.finish(res)
+	var crit, high, med int
+	for _, f := range findings {
+		if f.Hidden(e.meta.Floor) != "" {
+			continue
+		}
+		switch f.Level {
+		case event.Critical:
+			crit++
+		case event.High:
+			high++
+		case event.Medium:
+			med++
+		}
+	}
+	fmt.Printf("Last %-7s : ✖ %d crit · ▲ %d high · ● %d med (%d total events across %d sources)\n",
+		e.meta.Window, crit, high, med, len(res.Events), len(e.sources))
+	if conns, _, err := platform.LiveNet(ctx); err == nil {
+		est := 0
+		for _, c := range conns {
+			if c.State == "ESTABLISHED" || c.State == "ESTAB" {
+				est++
+			}
+		}
+		fmt.Printf("Live network : %d established connection(s) (%d sockets total)\n", est, len(conns))
+	}
+	shown := 0
+	for _, f := range findings {
+		if f.Hidden(e.meta.Floor) != "" {
+			continue
+		}
+		if shown == 0 {
+			fmt.Println(strings.Repeat("─", 78))
+		}
+		fmt.Println(report.RowText(f, e.red))
+		shown++
+		if shown >= 10 {
+			break
+		}
+	}
+	return exitFor(report.ExitCode(findings, e.meta))
+}
+
 func runNet(args []string) error {
 	fs := newFlags("lately net")
 	jsonOut := fs.Bool("json", false, "print JSON (redacted)")
@@ -551,7 +619,7 @@ func runNet(args []string) error {
 	if err != nil {
 		return err
 	}
-	conns, traffic, err := darwin.LiveNet(ctx)
+	conns, traffic, err := platform.LiveNet(ctx)
 	if err != nil {
 		return err
 	}
@@ -559,22 +627,24 @@ func runNet(args []string) error {
 		conns[i].Name = e.red.String(conns[i].Name)
 	}
 	if *jsonOut {
-		return writeJSON(map[string]any{"schema_version": report.SchemaVersion, "connections": conns, "traffic": traffic, "limitation": darwin.NetLimit})
+		return writeJSON(map[string]any{"schema_version": report.SchemaVersion, "connections": conns, "traffic": traffic, "limitation": platform.NetLimit()})
 	}
-	fmt.Println("Live connections (your processes only) · " + darwin.NetLimit)
+	fmt.Println("Live connections (your processes only) · " + platform.NetLimit())
 	fmt.Println(strings.Repeat("─", 78))
 	for _, c := range conns {
-		if c.State == "" || c.State == "ESTABLISHED" {
+		if c.State == "" || c.State == "ESTABLISHED" || c.State == "ESTAB" {
 			fmt.Printf("%-18s %6d  %-4s %s %s\n", c.Command, c.PID, c.Proto, c.Name, c.State)
 		}
 	}
-	fmt.Println(strings.Repeat("─", 78))
-	fmt.Println("Traffic since each process started (nettop), busiest first:")
-	for i, t := range traffic {
-		if i == 10 {
-			break
+	if len(traffic) > 0 {
+		fmt.Println(strings.Repeat("─", 78))
+		fmt.Println("Traffic since each process started, busiest first:")
+		for i, t := range traffic {
+			if i == 10 {
+				break
+			}
+			fmt.Printf("%-28s %6d  in %10s  out %10s\n", t.Process, t.PID, human(t.BytesIn), human(t.BytesOut))
 		}
-		fmt.Printf("%-28s %6d  in %10s  out %10s\n", t.Process, t.PID, human(t.BytesIn), human(t.BytesOut))
 	}
 	return nil
 }
@@ -646,7 +716,7 @@ func runProgram(m tea.Model) (tea.Model, error) {
 	// wakes the renderer three times as often for nothing.
 	p := tea.NewProgram(m, tea.WithFPS(20))
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(sig, quitSignals...)
 	defer signal.Stop(sig)
 	go func() {
 		if _, ok := <-sig; ok {

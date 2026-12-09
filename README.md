@@ -1,6 +1,6 @@
 # lately
 
-What just happened on my Mac, and what mattered? One command, no root, no daemon, no AI.
+What just happened on my machine, and what mattered? Cross-platform (macOS, Linux, Windows), one command, no root, no daemon, no AI.
 
 ![lately replaying sample data: stepping the window further back, the ancestry of a window that flashed open, a VPN daemon's card with its related install and developer, follow mode with new rows arriving, and the restart verdict](demo/demo.gif)
 
@@ -52,17 +52,18 @@ Prebuilt archives for macOS (Apple silicon and Intel) are on the [releases page]
 
 ```sh
 lately                          # TUI: last 15 minutes, Medium and above
+lately status                   # one-page health summary: uptime, restart verdict, recent findings, live net
 lately --since 1h               # 5m, 15m, 1h, 24h, 2d, boot, or any duration
 lately --min-level info --all   # everything, including Apple and known rows
 lately --list                   # plain text and exit (also the default when piped)
 lately --json                   # redacted JSON (docs/contract.md); exit code says what was found
 lately --md > incident.md       # redacted Markdown for an issue or a chat
 lately --brief | pbcopy         # redacted brief to paste into an AI agent (in the TUI: y)
-lately why-restart              # the restart verdict
+lately why-restart              # the restart verdict (macOS, Linux, Windows)
 lately net                      # live connections and traffic, right now
 lately rules                    # every rule, its level band, tier and MITRE IDs
-lately --replay demo/sample     # from a clone: the demo's sample data, nothing read from this Mac
-sudo lately capture             # elevated: process ancestry while it runs (see below)
+lately --replay demo/sample     # from a clone: the demo's sample data, nothing read from this machine
+sudo lately capture             # elevated (macOS): process ancestry while it runs (see below)
 lately forget                   # delete the baseline file
 ```
 
